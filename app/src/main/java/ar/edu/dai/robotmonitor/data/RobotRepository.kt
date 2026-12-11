@@ -1,5 +1,6 @@
 package ar.edu.dai.robotmonitor.data
 
+import ar.edu.dai.robotmonitor.domain.EstadoSolicitud
 import ar.edu.dai.robotmonitor.domain.Robot
 import ar.edu.dai.robotmonitor.local.RobotDao
 import ar.edu.dai.robotmonitor.local.RobotEntity
@@ -48,13 +49,17 @@ class RobotRepository(
         ResultadoConsulta.Fallo("Respuesta inválida: ${e.message}")
     }
 
-    suspend fun solicitarOperacion(id: String): String = try {
+    suspend fun solicitarOperacion(id: String): EstadoSolicitud = try {
         val reply = api.solicitarOperacion(id)
-        if (reply.accepted) "Aceptada: ${reply.detail}" else "Rechazada: ${reply.detail}"
+        if (reply.accepted) EstadoSolicitud.Aceptada(reply.detail)
+        else EstadoSolicitud.Rechazada(reply.detail)
     } catch (e: CancellationException) {
         throw e
+    } catch (e: HttpException) {
+        EstadoSolicitud.Desconocida("HTTP ${e.code()} sin confirmación")
     } catch (e: Exception) {
-        "Sin respuesta: ${e.message}"
+        // Timeout / IO: no sabemos si el gateway la recibió. NO es un rechazo.
+        EstadoSolicitud.Desconocida(e.message ?: "sin respuesta")
     }
 }
 

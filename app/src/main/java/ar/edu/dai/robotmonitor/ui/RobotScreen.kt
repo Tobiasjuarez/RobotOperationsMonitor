@@ -20,10 +20,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import ar.edu.dai.robotmonitor.domain.EstadoSolicitud
 import ar.edu.dai.robotmonitor.domain.Filtro
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -38,7 +40,8 @@ fun RobotScreen(
     onFiltro: (Filtro) -> Unit,
     onBusqueda: (String) -> Unit,
     onSolicitar: (String) -> Unit,
-    onConsultarOperador: () -> Unit
+    onConsultarOperador: () -> Unit,
+    onDescartarAviso: () -> Unit
 ) {
     Scaffold { innerPadding ->
         LazyColumn(
@@ -81,7 +84,13 @@ fun RobotScreen(
                     modifier = Modifier.fillMaxWidth()) { Text("Actualizar") }
                 if (state.actualizando) LinearProgressIndicator(Modifier.fillMaxWidth())
                 EstadoFlotaBanner(state)
-                Text("Resultado: ${state.resultado}", style = MaterialTheme.typography.bodyMedium)
+                state.aviso?.let {
+                    Row {
+                        Text(it, color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        TextButton(onClick = onDescartarAviso) { Text("OK") }
+                    }
+                }
             }
             item {
                 Text("Robots: ${state.robots.size} de ${state.totalRobots}",
@@ -125,9 +134,28 @@ private fun RobotCard(item: RobotItemUi, onSolicitar: () -> Unit) {
                 modifier = Modifier.fillMaxWidth())
             Text("Antigüedad de telemetría: ${item.antiguedadSeg}s",
                 style = MaterialTheme.typography.bodySmall)
-            Button(onClick = onSolicitar, modifier = Modifier.fillMaxWidth()) { Text("Solicitar operación") }
+            Button(onClick = onSolicitar, enabled = item.motivoBloqueo == null,
+                modifier = Modifier.fillMaxWidth()) { Text("Solicitar operación") }
+            item.motivoBloqueo?.let {
+                Text("No disponible: $it", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error)
+            }
+            item.solicitud?.let { SolicitudTexto(it) }
         }
     }
+}
+
+@Composable
+private fun SolicitudTexto(s: EstadoSolicitud) {
+    val (texto, color) = when (s) {
+        EstadoSolicitud.EnCurso -> "Solicitud en curso…" to Color(0xFF174C72)
+        is EstadoSolicitud.Aceptada ->
+            "Aceptada: ${s.detalle}. La aceptación no confirma la ejecución física." to Color(0xFF1B6E2E)
+        is EstadoSolicitud.Rechazada -> "Rechazada: ${s.detalle}" to MaterialTheme.colorScheme.error
+        is EstadoSolicitud.Desconocida ->
+            "Resultado desconocido (${s.detalle}). No se reenvía automáticamente: verificar telemetría antes de reintentar." to Color(0xFFB26A00)
+    }
+    Text(texto, color = color, style = MaterialTheme.typography.bodySmall)
 }
 
 private fun hora(ms: Long): String = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(ms))

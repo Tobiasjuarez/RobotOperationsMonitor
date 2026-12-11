@@ -12,13 +12,16 @@ import ar.edu.dai.robotmonitor.data.FlotaLocal
 import ar.edu.dai.robotmonitor.data.OperatorRepository
 import ar.edu.dai.robotmonitor.data.ResultadoConsulta
 import ar.edu.dai.robotmonitor.data.RobotRepository
+import ar.edu.dai.robotmonitor.domain.EstadoSolicitud
 import ar.edu.dai.robotmonitor.domain.Filtro
+import ar.edu.dai.robotmonitor.domain.ReglasOperacion
 import ar.edu.dai.robotmonitor.domain.Robot
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
@@ -27,18 +30,23 @@ import kotlinx.coroutines.launch
 
 enum class EstadoFlota { CARGA_INICIAL, FLOTA_VACIA, ERROR_SIN_DATOS, ERROR_CON_DATOS, CON_DATOS }
 
-data class RobotItemUi(val robot: Robot, val antiguedadSeg: Long)
+data class RobotItemUi(
+    val robot: Robot,
+    val antiguedadSeg: Long,
+    val motivoBloqueo: String?,          // null = se puede solicitar
+    val solicitud: EstadoSolicitud?
+)
 
 data class RobotUiState(
     val estado: EstadoFlota = EstadoFlota.CARGA_INICIAL,
     val actualizando: Boolean = false,
     val error: String? = null,
     val ultimaSincronizacion: Long? = null,
-    val resultado: String = "Sin solicitudes",
     val totalRobots: Int = 0,
     val robots: List<RobotItemUi> = emptyList(),
     val filtro: Filtro = Filtro.TODOS,
     val busqueda: String = "",
+    val aviso: String? = null,
     val operadorCargando: Boolean = false,
     val operadorMensaje: String = "Sin consulta"
 )
@@ -56,15 +64,17 @@ class RobotViewModel(
     // Filtro y búsqueda sobreviven a rotación (y a muerte del proceso) vía SavedStateHandle.
     private val filtro = savedState.getStateFlow(KEY_FILTRO, Filtro.TODOS.name)
     private val busqueda = savedState.getStateFlow(KEY_BUSQUEDA, "")
+
     private val consulta = MutableStateFlow(Consulta())
-    private val resultado = MutableStateFlow("Sin solicitudes")
+    private val solicitudes = MutableStateFlow<Map<String, EstadoSolicitud>>(emptyMap())
+    private val aviso = MutableStateFlow<String?>(null)
     private val operador = MutableStateFlow(Operador())
 
-    // Última foto de Room (fuente de verdad), siempre activa.
+    // Última foto de Room, siempre activa: la validación de acciones no depende de que la UI observe.
     private val flota: StateFlow<FlotaLocal?> =
         repo.flota.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    // Reloj de 1 s: la antigüedad se calcula en el ViewModel, no "al renderizar".
+    // Reloj de 1 s: la antigüedad de telemetría avanza aunque no haya nuevas consultas.
     private val reloj = flow { while (true) { emit(now()); delay(1_000) } }
 
     private var refreshJob: Job? = null
@@ -72,21 +82,36 @@ class RobotViewModel(
 
     val uiState: StateFlow<RobotUiState> = combine(
         combine(flota, filtro, busqueda) { a, b, c -> Triple(a, b, c) },
-        consulta, combine(resultado, operador) { a, b -> Pair(a, b) }, reloj
-    ) { (local, filtroTxt, texto), c, (res, op), ahora ->
+        consulta, solicitudes, reloj,
+        combine(aviso, operador) { a, b -> Pair(a, b) }
+    ) { (local, filtroTxt, texto), c, sol, ahora, (av, op) ->
         val f = Filtro.valueOf(filtroTxt)
         val todos = local?.robots.orEmpty()
-        // Se recalcula al cambiar el filtro y al cambiar la flota en Room.
         val visibles = todos
             .filter { f == Filtro.TODOS || it.esCritico }
             .filter { texto.isBlank() || it.name.contains(texto, true) || it.id.contains(texto, true) }
-            .map { RobotItemUi(it, it.antiguedadMs(ahora) / 1000) }
-        RobotUiState(estadoFlota(local, c), c.actualizando, c.error, local?.ultimaSincronizacion,
-            res, todos.size, visibles, f, texto, op.cargando, op.mensaje)
+            .map { r ->
+                val s = sol[r.id]
+                RobotItemUi(r, r.antiguedadMs(ahora) / 1000,
+                    ReglasOperacion.motivoBloqueo(r, ahora, s is EstadoSolicitud.EnCurso), s)
+            }
+        RobotUiState(
+            estado = estadoFlota(local, c),
+            actualizando = c.actualizando,
+            error = c.error,
+            ultimaSincronizacion = local?.ultimaSincronizacion,
+            totalRobots = todos.size,
+            robots = visibles,
+            filtro = f,
+            busqueda = texto,
+            aviso = av,
+            operadorCargando = op.cargando,
+            operadorMensaje = op.mensaje
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RobotUiState())
 
     init {
-        // Carga inicial: una vez por ViewModel, no por recomposición ni por rotación.
+        // Carga inicial: una sola vez por ViewModel (no por recomposición ni por rotación).
         actualizar()
     }
 
@@ -100,23 +125,38 @@ class RobotViewModel(
     }
 
     fun actualizar() {
-        if (refreshJob?.isActive == true) return
+        if (refreshJob?.isActive == true) return          // evita consultas superpuestas
         refreshJob = viewModelScope.launch {
             consulta.update { it.copy(actualizando = true) }
-            consulta.value = when (val r = repo.actualizar()) {
-                is ResultadoConsulta.Exito -> Consulta(false, null)
-                is ResultadoConsulta.Fallo -> Consulta(false, r.mensaje)   // Room conserva lo último válido
+            when (val r = repo.actualizar()) {
+                is ResultadoConsulta.Exito -> consulta.value = Consulta(false, null)
+                is ResultadoConsulta.Fallo -> consulta.value = Consulta(false, r.mensaje)
             }
         }
     }
 
     fun cambiarFiltro(f: Filtro) { savedState[KEY_FILTRO] = f.name }
     fun cambiarBusqueda(t: String) { savedState[KEY_BUSQUEDA] = t }
+    fun descartarAviso() { aviso.value = null }
 
+    /** Validación en el procesamiento de la acción, no solo en el botón. */
     fun solicitar(id: String) {
+        val ahora = now()
+        val robot = flota.value?.robots?.firstOrNull { it.id == id }
+        if (robot == null) { aviso.value = "$id: robot inexistente en la flota local"; return }
+
+        var motivo: String? = null
+        // Chequeo + marca "en curso" atómicos: dos toques rápidos no generan dos POST.
+        solicitudes.update { actual ->
+            motivo = ReglasOperacion.motivoBloqueo(robot, ahora, actual[id] is EstadoSolicitud.EnCurso)
+            if (motivo == null) actual + (id to EstadoSolicitud.EnCurso) else actual
+        }
+        motivo?.let { aviso.value = "$id: no se envió la solicitud — $it"; return }
+
+        aviso.value = null
         viewModelScope.launch {
-            resultado.value = "$id: enviando solicitud..."
-            resultado.value = "$id: " + repo.solicitarOperacion(id)
+            val resultado = repo.solicitarOperacion(id)   // sin reintentos automáticos
+            solicitudes.update { it + (id to resultado) }
         }
     }
 

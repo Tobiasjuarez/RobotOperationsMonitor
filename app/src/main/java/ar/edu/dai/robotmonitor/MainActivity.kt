@@ -26,7 +26,8 @@ class MainActivity : ComponentActivity() {
                     onFiltro = vm::cambiarFiltro,
                     onBusqueda = vm::cambiarBusqueda,
                     onSolicitar = vm::solicitar,
-                    onConsultarOperador = vm::consultarOperador
+                    onConsultarOperador = vm::consultarOperador,
+                    onDescartarAviso = vm::descartarAviso
                 )
             }
         }
