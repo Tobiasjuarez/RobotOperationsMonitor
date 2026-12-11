@@ -23,6 +23,7 @@ class MainActivity : ComponentActivity() {
                 RobotScreen(
                     state = state,
                     onActualizar = vm::actualizar,
+                    onFiltro = vm::cambiarFiltro,
                     onBusqueda = vm::cambiarBusqueda,
                     onSolicitar = vm::solicitar,
                     onConsultarOperador = vm::consultarOperador

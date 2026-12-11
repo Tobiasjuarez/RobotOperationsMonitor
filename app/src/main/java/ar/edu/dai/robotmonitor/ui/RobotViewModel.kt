@@ -12,6 +12,7 @@ import ar.edu.dai.robotmonitor.data.FlotaLocal
 import ar.edu.dai.robotmonitor.data.OperatorRepository
 import ar.edu.dai.robotmonitor.data.ResultadoConsulta
 import ar.edu.dai.robotmonitor.data.RobotRepository
+import ar.edu.dai.robotmonitor.domain.Filtro
 import ar.edu.dai.robotmonitor.domain.Robot
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -36,6 +37,7 @@ data class RobotUiState(
     val resultado: String = "Sin solicitudes",
     val totalRobots: Int = 0,
     val robots: List<RobotItemUi> = emptyList(),
+    val filtro: Filtro = Filtro.TODOS,
     val busqueda: String = "",
     val operadorCargando: Boolean = false,
     val operadorMensaje: String = "Sin consulta"
@@ -51,6 +53,8 @@ class RobotViewModel(
     private val now: () -> Long = { System.currentTimeMillis() }
 ) : ViewModel() {
 
+    // Filtro y búsqueda sobreviven a rotación (y a muerte del proceso) vía SavedStateHandle.
+    private val filtro = savedState.getStateFlow(KEY_FILTRO, Filtro.TODOS.name)
     private val busqueda = savedState.getStateFlow(KEY_BUSQUEDA, "")
     private val consulta = MutableStateFlow(Consulta())
     private val resultado = MutableStateFlow("Sin solicitudes")
@@ -67,14 +71,18 @@ class RobotViewModel(
     private var operadorJob: Job? = null
 
     val uiState: StateFlow<RobotUiState> = combine(
-        flota, busqueda, consulta, combine(resultado, operador) { a, b -> Pair(a, b) }, reloj
-    ) { local, texto, c, (res, op), ahora ->
+        combine(flota, filtro, busqueda) { a, b, c -> Triple(a, b, c) },
+        consulta, combine(resultado, operador) { a, b -> Pair(a, b) }, reloj
+    ) { (local, filtroTxt, texto), c, (res, op), ahora ->
+        val f = Filtro.valueOf(filtroTxt)
         val todos = local?.robots.orEmpty()
+        // Se recalcula al cambiar el filtro y al cambiar la flota en Room.
         val visibles = todos
+            .filter { f == Filtro.TODOS || it.esCritico }
             .filter { texto.isBlank() || it.name.contains(texto, true) || it.id.contains(texto, true) }
             .map { RobotItemUi(it, it.antiguedadMs(ahora) / 1000) }
         RobotUiState(estadoFlota(local, c), c.actualizando, c.error, local?.ultimaSincronizacion,
-            res, todos.size, visibles, texto, op.cargando, op.mensaje)
+            res, todos.size, visibles, f, texto, op.cargando, op.mensaje)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RobotUiState())
 
     init {
@@ -102,6 +110,7 @@ class RobotViewModel(
         }
     }
 
+    fun cambiarFiltro(f: Filtro) { savedState[KEY_FILTRO] = f.name }
     fun cambiarBusqueda(t: String) { savedState[KEY_BUSQUEDA] = t }
 
     fun solicitar(id: String) {
@@ -120,6 +129,7 @@ class RobotViewModel(
     }
 
     companion object {
+        private const val KEY_FILTRO = "filtro"
         private const val KEY_BUSQUEDA = "busqueda"
 
         val Factory: ViewModelProvider.Factory = viewModelFactory {
