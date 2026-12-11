@@ -1,0 +1,2 @@
+--------- beginning of main
+12-11 22:35:25.219  6606  6629 I RobotMock: POST /robots/R01/operations #4 mode=ACCEPTED
