@@ -18,7 +18,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** UI sin acceso a datos: dibuja el estado y emite acciones. */
 @Composable
@@ -60,7 +64,7 @@ fun RobotScreen(
                 Button(onClick = onActualizar, enabled = !state.actualizando,
                     modifier = Modifier.fillMaxWidth()) { Text("Actualizar") }
                 if (state.actualizando) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(state.mensaje, style = MaterialTheme.typography.bodyMedium)
+                EstadoFlotaBanner(state)
                 Text("Resultado: ${state.resultado}", style = MaterialTheme.typography.bodyMedium)
             }
             item {
@@ -72,6 +76,20 @@ fun RobotScreen(
             }
         }
     }
+}
+
+@Composable
+private fun EstadoFlotaBanner(state: RobotUiState) {
+    val sync = state.ultimaSincronizacion?.let { "Última consulta válida: ${hora(it)}" }
+    val (texto, color) = when (state.estado) {
+        EstadoFlota.CARGA_INICIAL -> "Carga inicial…" to Color.Unspecified
+        EstadoFlota.FLOTA_VACIA -> "Flota vacía confirmada por el servidor. $sync" to Color.Unspecified
+        EstadoFlota.ERROR_SIN_DATOS -> "${state.error}. No hay datos almacenados." to MaterialTheme.colorScheme.error
+        EstadoFlota.ERROR_CON_DATOS ->
+            "${state.error}. Se muestran datos almacenados. $sync" to Color(0xFFB26A00)
+        EstadoFlota.CON_DATOS -> "Datos actualizados. $sync" to Color.Unspecified
+    }
+    Text(texto, color = color, style = MaterialTheme.typography.bodyMedium)
 }
 
 @Composable
@@ -90,3 +108,5 @@ private fun RobotCard(item: RobotItemUi, onSolicitar: () -> Unit) {
         }
     }
 }
+
+private fun hora(ms: Long): String = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(ms))

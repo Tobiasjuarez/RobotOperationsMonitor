@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import ar.edu.dai.robotmonitor.RobotMonitorApp
+import ar.edu.dai.robotmonitor.data.FlotaLocal
 import ar.edu.dai.robotmonitor.data.OperatorRepository
 import ar.edu.dai.robotmonitor.data.ResultadoConsulta
 import ar.edu.dai.robotmonitor.data.RobotRepository
@@ -23,11 +24,15 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+enum class EstadoFlota { CARGA_INICIAL, FLOTA_VACIA, ERROR_SIN_DATOS, ERROR_CON_DATOS, CON_DATOS }
+
 data class RobotItemUi(val robot: Robot, val antiguedadSeg: Long)
 
 data class RobotUiState(
+    val estado: EstadoFlota = EstadoFlota.CARGA_INICIAL,
     val actualizando: Boolean = false,
-    val mensaje: String = "Sin información",
+    val error: String? = null,
+    val ultimaSincronizacion: Long? = null,
     val resultado: String = "Sin solicitudes",
     val totalRobots: Int = 0,
     val robots: List<RobotItemUi> = emptyList(),
@@ -36,7 +41,7 @@ data class RobotUiState(
     val operadorMensaje: String = "Sin consulta"
 )
 
-private data class Consulta(val actualizando: Boolean = false, val mensaje: String = "Sin información")
+private data class Consulta(val actualizando: Boolean = false, val error: String? = null)
 private data class Operador(val cargando: Boolean = false, val mensaje: String = "Sin consulta")
 
 class RobotViewModel(
@@ -51,6 +56,10 @@ class RobotViewModel(
     private val resultado = MutableStateFlow("Sin solicitudes")
     private val operador = MutableStateFlow(Operador())
 
+    // Última foto de Room (fuente de verdad), siempre activa.
+    private val flota: StateFlow<FlotaLocal?> =
+        repo.flota.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     // Reloj de 1 s: la antigüedad se calcula en el ViewModel, no "al renderizar".
     private val reloj = flow { while (true) { emit(now()); delay(1_000) } }
 
@@ -58,12 +67,14 @@ class RobotViewModel(
     private var operadorJob: Job? = null
 
     val uiState: StateFlow<RobotUiState> = combine(
-        repo.robots, busqueda, consulta, combine(resultado, operador) { a, b -> Pair(a, b) }, reloj
-    ) { todos, texto, c, (res, op), ahora ->
+        flota, busqueda, consulta, combine(resultado, operador) { a, b -> Pair(a, b) }, reloj
+    ) { local, texto, c, (res, op), ahora ->
+        val todos = local?.robots.orEmpty()
         val visibles = todos
             .filter { texto.isBlank() || it.name.contains(texto, true) || it.id.contains(texto, true) }
             .map { RobotItemUi(it, it.antiguedadMs(ahora) / 1000) }
-        RobotUiState(c.actualizando, c.mensaje, res, todos.size, visibles, texto, op.cargando, op.mensaje)
+        RobotUiState(estadoFlota(local, c), c.actualizando, c.error, local?.ultimaSincronizacion,
+            res, todos.size, visibles, texto, op.cargando, op.mensaje)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RobotUiState())
 
     init {
@@ -71,13 +82,22 @@ class RobotViewModel(
         actualizar()
     }
 
+    private fun estadoFlota(local: FlotaLocal?, c: Consulta): EstadoFlota = when {
+        local == null -> EstadoFlota.CARGA_INICIAL                     // Room aún no respondió
+        local.ultimaSincronizacion == null && local.robots.isEmpty() ->
+            if (c.error != null && !c.actualizando) EstadoFlota.ERROR_SIN_DATOS else EstadoFlota.CARGA_INICIAL
+        c.error != null -> EstadoFlota.ERROR_CON_DATOS                // hay última info válida (aunque sea vacía)
+        local.robots.isEmpty() -> EstadoFlota.FLOTA_VACIA
+        else -> EstadoFlota.CON_DATOS
+    }
+
     fun actualizar() {
         if (refreshJob?.isActive == true) return
         refreshJob = viewModelScope.launch {
             consulta.update { it.copy(actualizando = true) }
             consulta.value = when (val r = repo.actualizar()) {
-                is ResultadoConsulta.Exito -> Consulta(false, "Consulta finalizada")
-                is ResultadoConsulta.Fallo -> Consulta(false, r.mensaje)
+                is ResultadoConsulta.Exito -> Consulta(false, null)
+                is ResultadoConsulta.Fallo -> Consulta(false, r.mensaje)   // Room conserva lo último válido
             }
         }
     }
